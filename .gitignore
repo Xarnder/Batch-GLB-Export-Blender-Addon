@@ -1,0 +1,15 @@
+# Python and operating-system caches.
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# Exported assets and Blender project backups.
+*.glb
+*.gltf
+*.blend
+*.blend[0-9]*
+.batch_glb_*/
+
+# This shared folder also holds other add-ons; publish only our release ZIPs.
+/*.zip
+!/batch_glb_origin-*.zip

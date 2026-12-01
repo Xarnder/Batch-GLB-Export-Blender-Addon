@@ -1,0 +1,368 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Export selected objects as individual, centered, static GLB assets."""
+
+from array import array
+from pathlib import Path
+import os
+import re
+import shutil
+import tempfile
+import traceback
+import unicodedata
+
+import bpy
+from bpy.props import BoolProperty, PointerProperty, StringProperty
+from mathutils import Matrix, Vector
+
+
+SUPPORTED_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT'}
+
+
+def _filename_key(name):
+    return unicodedata.normalize('NFC', name).casefold()
+
+
+def _safe_stem(name):
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', '_', name).strip(' .')
+    # Leave room for the extension and numeric suffix on common filesystems.
+    name = name.encode('utf-8')[:180].decode('utf-8', errors='ignore')
+    name = name.rstrip(' .') or 'Object'
+    if re.fullmatch(r'CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]', name.split('.')[0], re.I):
+        name = '_' + name
+    return name
+
+
+def _output_paths(objects, folder, overwrite):
+    used = set() if overwrite else {_filename_key(p.name) for p in folder.iterdir()}
+    paths = []
+    for obj in objects:
+        stem = _safe_stem(obj.name)
+        filename = stem + '.glb'
+        number = 1
+        while _filename_key(filename) in used:
+            filename = f'{stem}_{number:03d}.glb'
+            number += 1
+        used.add(_filename_key(filename))
+        paths.append((obj, folder / filename))
+    return paths
+
+
+def _bounds_center(mesh):
+    coordinates = array('f', [0.0]) * (len(mesh.vertices) * 3)
+    mesh.vertices.foreach_get('co', coordinates)
+    center = []
+    for axis in range(3):
+        values = coordinates[axis::3]
+        center.append((min(values) + max(values)) * 0.5)
+    return Vector(center)
+
+
+def _center_mesh(mesh, world_matrix):
+    """Bake world rotation/scale, with the local geometry center at world zero.
+
+    Baking the linear matrix also preserves shear from transformed parents.
+    The original translation is deliberately discarded.
+    """
+    linear = world_matrix.to_3x3()
+    center = _bounds_center(mesh)
+    custom_normals = None
+    if mesh.has_custom_normals:
+        normal_matrix = linear.inverted_safe().transposed()
+        # Keep normals by polygon/vertex so reversing winding is safe too.
+        custom_normals = [
+            {
+                mesh.loops[i].vertex_index:
+                (normal_matrix @ mesh.corner_normals[i].vector).normalized()
+                for i in polygon.loop_indices
+            }
+            for polygon in mesh.polygons
+        ]
+    mesh.transform(linear.to_4x4() @ Matrix.Translation(-center))
+    if linear.determinant() < 0.0:
+        mesh.flip_normals()
+    if custom_normals is not None:
+        normals = [(0.0, 0.0, 0.0)] * len(mesh.loops)
+        for polygon in mesh.polygons:
+            for i in polygon.loop_indices:
+                normals[i] = custom_normals[polygon.index][mesh.loops[i].vertex_index]
+        mesh.normals_split_custom_set(normals)
+    mesh.update()
+
+
+def _ensure_exporter():
+    try:
+        bpy.ops.export_scene.gltf.get_rna_type()
+    except (AttributeError, RuntimeError):
+        import addon_utils
+        addon_utils.enable('io_scene_gltf2', default_set=False)
+        try:
+            bpy.ops.export_scene.gltf.get_rna_type()
+        except (AttributeError, RuntimeError) as exc:
+            raise RuntimeError('Enable the built-in glTF 2.0 add-on in Preferences') from exc
+
+
+def _run_gltf_export(filepath):
+    return bpy.ops.export_scene.gltf(
+        'EXEC_DEFAULT',
+        filepath=str(filepath),
+        check_existing=False,
+        export_format='GLB',
+        use_active_scene=True,
+        use_selection=False,
+        use_visible=False,
+        use_renderable=False,
+        use_active_collection=False,
+        export_apply=False,  # The temporary mesh already includes modifiers.
+        export_animations=False,
+        export_current_frame=True,
+        export_skins=False,
+        export_morph=False,
+        export_cameras=False,
+        export_lights=False,
+        export_materials='EXPORT',
+        export_texcoords=True,
+        export_normals=True,
+        export_yup=True,
+        will_save_settings=False,
+    )
+
+
+def _export_object(context, source, filepath):
+    """Export a disposable evaluated copy; never modify the source object."""
+    window = context.window
+    original_scene = window.scene
+    original_view_layer = window.view_layer
+    mesh = None
+    export_object = None
+    export_scene = None
+    try:
+        depsgraph = context.evaluated_depsgraph_get()
+        # Unrealized instances are separate geometry, not part of new_from_object.
+        plain_curve = (
+            source.type in {'CURVE', 'SURFACE', 'FONT'}
+            and source.instance_type == 'NONE'
+            and not any(mod.type == 'NODES' for mod in source.modifiers)
+        )
+        for instance in depsgraph.object_instances:
+            if (instance.is_instance and instance.parent is not None
+                    and instance.parent.original == source):
+                # Blender 5.x exposes a plain curve's own tessellation as a
+                # virtual mesh instance. new_from_object already includes it.
+                if plain_curve and instance.object.original == source:
+                    continue
+                raise ValueError('Realize or convert instances to a mesh before exporting')
+        evaluated = source.evaluated_get(depsgraph)
+        world_matrix = evaluated.matrix_world.copy()
+        mesh = bpy.data.meshes.new_from_object(
+            evaluated, preserve_all_data_layers=True, depsgraph=depsgraph,
+        )
+        if mesh is None or not mesh.vertices or not mesh.polygons:
+            raise ValueError('No mesh faces to export')
+        # Preserve materials assigned to object slots as well as data slots.
+        for i, slot in enumerate(evaluated.material_slots):
+            if i < len(mesh.materials):
+                mesh.materials[i] = slot.material
+        _center_mesh(mesh, world_matrix)
+
+        export_scene = bpy.data.scenes.new('__BatchGLB_Export__')
+        export_scene.unit_settings.system = original_scene.unit_settings.system
+        export_scene.unit_settings.scale_length = original_scene.unit_settings.scale_length
+        export_scene.frame_set(original_scene.frame_current, subframe=original_scene.frame_subframe)
+        export_object = bpy.data.objects.new(source.name + '_Export', mesh)
+        export_scene.collection.objects.link(export_object)
+        # The mesh is centered and the temporary object has an identity transform.
+        window.scene = export_scene
+        window.view_layer = export_scene.view_layers[0]
+        window.view_layer.objects.active = export_object
+        export_object.select_set(True)
+        window.view_layer.update()
+        result = _run_gltf_export(filepath)
+        if 'FINISHED' not in result or not filepath.is_file() or filepath.stat().st_size < 20:
+            raise RuntimeError('The glTF exporter did not create a GLB file')
+    finally:
+        # The built-in exporter may change window.scene, including before errors.
+        window.scene = original_scene
+        window.view_layer = original_view_layer
+        if export_object is not None:
+            bpy.data.objects.remove(export_object, do_unlink=True)
+        if mesh is not None:
+            bpy.data.meshes.remove(mesh)
+        if export_scene is not None:
+            bpy.data.scenes.remove(export_scene)
+        context.window_manager.progress_end()
+
+
+def _publish_file(staged, destination, overwrite):
+    if overwrite:
+        # Replace only after a complete successful export.
+        os.replace(staged, destination)
+        return
+    # Exclusive creation also protects a file added since names were planned.
+    created = False
+    try:
+        with destination.open('xb') as output:
+            created = True
+            with staged.open('rb') as source:
+                shutil.copyfileobj(source, output)
+    except BaseException:
+        if created:
+            destination.unlink(missing_ok=True)
+        raise
+
+
+class BATCHGLB_PG_settings(bpy.types.PropertyGroup):
+    directory: StringProperty(
+        name='Export Folder', subtype='DIR_PATH',
+        description='Folder for the individual GLB files; saved with this blend file',
+    )
+    overwrite: BoolProperty(
+        name='Overwrite Existing Files', default=False,
+        description='Replace matching GLBs; when disabled, add _001, _002, etc. to avoid overwriting',
+    )
+    last_result: StringProperty(name='Last Export', options={'SKIP_SAVE'})
+
+
+class BATCHGLB_OT_export(bpy.types.Operator):
+    bl_idname = 'export_scene.batch_glb_origin'
+    bl_label = 'Export Selected GLBs'
+    bl_description = (
+        'Export one centered GLB per selected object, including visible modifiers. '
+        'Original objects and origins stay unchanged'
+    )
+
+    directory: StringProperty(name='Export Folder', subtype='DIR_PATH')
+    filter_folder: BoolProperty(default=True, options={'HIDDEN'})
+    overwrite: BoolProperty(
+        name='Overwrite Existing Files', default=False,
+        description='Otherwise use numbered filenames when a file already exists',
+    )
+
+    @classmethod
+    def poll(cls, context):
+        if context.mode != 'OBJECT':
+            cls.poll_message_set('Switch to Object Mode first')
+            return False
+        if context.window is None or not any(obj.type in SUPPORTED_TYPES for obj in context.selected_objects):
+            cls.poll_message_set('Select at least one mesh, curve, surface, or text object')
+            return False
+        return True
+
+    def invoke(self, context, event):
+        settings = context.scene.batch_glb_origin
+        self.directory = settings.directory
+        self.overwrite = settings.overwrite
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def draw(self, context):
+        self.layout.prop(self, 'overwrite')
+        self.layout.label(text='One centered GLB per object')
+        self.layout.label(text='Static geometry at the current frame')
+
+    def execute(self, context):
+        settings = context.scene.batch_glb_origin
+        directory = self.directory or settings.directory
+        if not directory.strip():
+            self.report({'ERROR'}, 'Choose an export folder first')
+            return {'CANCELLED'}
+        if directory.startswith('//') and not bpy.data.filepath:
+            self.report({'ERROR'}, 'Save the blend file first or choose an absolute export folder')
+            return {'CANCELLED'}
+
+        objects = sorted(
+            (obj for obj in context.selected_objects if obj.type in SUPPORTED_TYPES),
+            key=lambda obj: obj.name.casefold(),
+        )
+        skipped = len(context.selected_objects) - len(objects)
+        try:
+            _ensure_exporter()
+            folder = Path(bpy.path.abspath(os.path.expanduser(directory))).resolve()
+            folder.mkdir(parents=True, exist_ok=True)
+            paths = _output_paths(objects, folder, self.overwrite)
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+        settings.directory = str(folder) + os.sep
+        settings.overwrite = self.overwrite
+        succeeded = 0
+        failed = 0
+        try:
+            with tempfile.TemporaryDirectory(prefix='.batch_glb_', dir=folder) as staging:
+                for obj, destination in paths:
+                    staged = Path(staging) / destination.name
+                    try:
+                        _export_object(context, obj, staged)
+                        _publish_file(staged, destination, self.overwrite)
+                        succeeded += 1
+                    except Exception as exc:
+                        failed += 1
+                        self.report({'WARNING'}, f'{obj.name}: {exc}')
+                        traceback.print_exc()
+        except Exception as exc:
+            self.report({'ERROR'}, f'Unable to write export files: {exc}')
+            settings.last_result = f'{succeeded} exported; batch interrupted'
+            return {'CANCELLED'}
+
+        summary = f'{succeeded} GLB(s) exported'
+        if skipped:
+            summary += f'; {skipped} unsupported object(s) skipped'
+        if failed:
+            summary += f'; {failed} failed (see reports)'
+        settings.last_result = summary
+        self.report({'INFO' if not failed else 'WARNING'}, summary)
+        return {'FINISHED'} if succeeded else {'CANCELLED'}
+
+
+class BATCHGLB_PT_panel(bpy.types.Panel):
+    bl_label = 'Batch GLB Export'
+    bl_idname = 'BATCHGLB_PT_panel'
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = 'Batch GLB'
+
+    def draw(self, context):
+        layout = self.layout
+        settings = context.scene.batch_glb_origin
+        count = sum(obj.type in SUPPORTED_TYPES for obj in context.selected_objects)
+        layout.label(text=f'{count} object(s) ready', icon='OUTLINER_OB_MESH')
+        layout.prop(settings, 'directory', text='Folder')
+        layout.prop(settings, 'overwrite')
+        row = layout.row()
+        row.scale_y = 1.5
+        row.operator_context = 'EXEC_DEFAULT'
+        operator = row.operator(BATCHGLB_OT_export.bl_idname, icon='EXPORT')
+        operator.directory = settings.directory
+        operator.overwrite = settings.overwrite
+        if context.mode != 'OBJECT':
+            layout.label(text='Switch to Object Mode', icon='INFO')
+        layout.label(text='Geometry center at world origin')
+        layout.label(text='Static meshes at current frame')
+        if settings.last_result:
+            layout.separator()
+            layout.label(text=settings.last_result, icon='INFO')
+
+
+def _export_menu(self, context):
+    self.layout.operator(BATCHGLB_OT_export.bl_idname, text='Batch GLB at Origin (.glb)')
+
+
+CLASSES = (BATCHGLB_PG_settings, BATCHGLB_OT_export, BATCHGLB_PT_panel)
+
+
+def register():
+    for cls in CLASSES:
+        bpy.utils.register_class(cls)
+    bpy.types.Scene.batch_glb_origin = PointerProperty(type=BATCHGLB_PG_settings)
+    bpy.types.TOPBAR_MT_file_export.append(_export_menu)
+
+
+def unregister():
+    bpy.types.TOPBAR_MT_file_export.remove(_export_menu)
+    del bpy.types.Scene.batch_glb_origin
+    for cls in reversed(CLASSES):
+        bpy.utils.unregister_class(cls)
+
+
+if __name__ == '__main__':
+    register()

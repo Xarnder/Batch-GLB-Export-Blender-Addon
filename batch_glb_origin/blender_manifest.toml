@@ -1,0 +1,16 @@
+schema_version = "1.0.0"
+id = "batch_glb_origin"
+version = "1.0.0"
+name = "Batch GLB at Origin"
+tagline = "Export selected objects as individual centered GLB files"
+maintainer = "Xander"
+type = "add-on"
+tags = ["Import-Export"]
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Export individual GLB files to your chosen folder"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "/.git/", "/*.zip"]
