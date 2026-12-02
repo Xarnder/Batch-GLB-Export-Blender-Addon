@@ -176,6 +176,9 @@ def make_scene():
         'book_red': material('Clay book cloth', 'AB6A52'),
         'paper': material('Book pages', 'E9DEC8'),
         'art': material('Ochre artwork', 'B58A51'),
+        'tv_bezel': material('TV charcoal bezel', '182026', 0.35, 0.2),
+        'tv_screen': material('TV dark glass', '10232E', 0.16, 0.15),
+        'tv_led': material('TV status light', 'B4D8CE', 0.3),
     }
 
     # 1. A staggered oak plank floor; plank variation uses geometry and colour.
@@ -235,7 +238,7 @@ def make_scene():
         box((x + 0.24, 2.53, 1.7), (0.12, 0.025, 0.018), M['brass'], 0.005)
     asset('UpperCabinets', 'Kitchen wall cabinets', (-2.41, 2.77, 1.625))
 
-    # 6. A generous blue sofa faces the open side of the apartment.
+    # 6. Turn the sofa toward the left wall, around its floor-contact pivot.
     sx, sy = -2.1, 0.22
     legs(sx, sy, 1.09, 0.32, 0.22, M['oak_dark'], 0.085)
     box((sx, sy, 0.31), (2.52, 0.96, 0.24), M['slate'], 0.1)
@@ -248,7 +251,8 @@ def make_scene():
         pillow.rotation_euler.x = -0.12
     pillow = box((sx - 0.83, sy - 0.01, 0.77), (0.35, 0.18, 0.37), M['cream'], 0.08)
     pillow.rotation_euler = (0.1, -0.2, -0.15)
-    asset('Sofa', 'Slate blue sofa', (sx, sy, 0))
+    sofa = asset('Sofa', 'Slate blue sofa', (sx, sy, 0))
+    sofa.rotation_euler.z = -math.pi / 2
 
     # 7–9. A woven-look rug, low coffee table, and removable books and vase.
     box((-2.1, -1.35, 0.012), (3.1, 2.14, 0.024), M['rug_border'], 0.03)
@@ -326,19 +330,30 @@ def make_scene():
     asset('CounterPlant', 'Kitchen herb plant', (-0.61, 2.52, 0.93))
 
     # 17. A brass floor lamp beside the sofa.
-    lx, ly = -3.55, 0.82
+    lx, ly = -3.55, 1.65
     cylinder((lx, ly, 0.035), 0.22, 0.07, M['dark'])
     cylinder((lx, ly, 0.85), 0.018, 1.65, M['brass'])
     cylinder((lx, ly, 1.64), 0.29, 0.33, M['cream'], 32, radius_top=0.18)
     asset('FloorLamp', 'Linen floor lamp', (lx, ly, 0))
 
     # 18. Original geometric artwork on the left wall, no external image assets.
-    box((-3.925, 0.32, 1.78), (0.045, 1.13, 0.82), M['oak_dark'], 0.005)
-    box((-3.895, 0.32, 1.78), (0.025, 1.02, 0.71), M['cream'], 0.002)
-    art_disk = cylinder((-3.875, 0.17, 1.85), 0.22, 0.012, M['art'], 32)
+    art_y = -1.5
+    box((-3.925, art_y, 1.78), (0.045, 1.13, 0.82), M['oak_dark'], 0.005)
+    box((-3.895, art_y, 1.78), (0.025, 1.02, 0.71), M['cream'], 0.002)
+    art_disk = cylinder((-3.875, art_y - 0.15, 1.85), 0.22, 0.012, M['art'], 32)
     art_disk.rotation_euler.y = math.pi / 2
-    box((-3.865, 0.49, 1.61), (0.012, 0.49, 0.2), M['sage'], 0)
-    asset('WallArt', 'Ochre and sage artwork', (-3.94, 0.32, 1.37))
+    box((-3.865, art_y + 0.17, 1.61), (0.012, 0.49, 0.2), M['sage'], 0)
+    asset('WallArt', 'Ochre and sage artwork', (-3.94, art_y, 1.37))
+
+    # 19. A wall-mounted TV faces +X, directly toward the sofa's front (-X).
+    # Its own pivot is the mounting center; it remains a separately selectable GLB.
+    tv_y, tv_z = sy, 1.25
+    box((-3.935, tv_y, tv_z), (0.05, 0.38, 0.26), M['dark'], 0.008)
+    box((-3.875, tv_y, tv_z), (0.075, 1.48, 0.86), M['tv_bezel'], 0.018)
+    box((-3.831, tv_y, tv_z + 0.006), (0.014, 1.39, 0.782), M['tv_screen'], 0.008)
+    led = cylinder((-3.82, tv_y, tv_z - 0.412), 0.008, 0.008, M['tv_led'], 12)
+    led.rotation_euler.y = math.pi / 2
+    asset('Television', 'Wall-mounted TV', (-3.935, tv_y, tv_z))
 
     bpy.context.view_layer.update()
 

@@ -74,7 +74,7 @@ Source objects, mesh data, origins, transforms, parents, modifiers, constraints,
 
 ### Three.js integration
 
-The **3d Apartment Tour** page loads multiple GLBs, restores saved placement, and supports orbit/walk navigation, selecting, hiding, focusing, moving, rotating, and restoring individual assets. Its default apartment is an original 18-object demo.
+The **3d Apartment Tour** page loads multiple GLBs, restores saved placement, and supports orbit/walk navigation, selecting, hiding, focusing, moving, rotating, and restoring individual assets. Its default apartment is an original 19-object demo.
 
 The exported asset root has `extras.batch_glb`, which Three.js exposes as `object.userData.batch_glb`:
 
