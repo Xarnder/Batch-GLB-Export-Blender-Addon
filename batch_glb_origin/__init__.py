@@ -11,11 +11,18 @@ import traceback
 import unicodedata
 
 import bpy
-from bpy.props import BoolProperty, PointerProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, IntProperty, PointerProperty, StringProperty
 from mathutils import Matrix, Vector
+
+from .baking import BakeOptions, BakeResources, bake_materials
 
 
 SUPPORTED_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT'}
+BAKE_RESOLUTIONS = [(str(size), f'{size} × {size}', '') for size in (256, 512, 1024, 2048, 4096)]
+BAKE_UV_MODES = [
+    ('AUTO', 'Automatic UVs', 'Create a separate non-overlapping UV map on the export copy'),
+    ('EXISTING', 'Existing UVs', 'Use the render UV map; it must have non-overlapping islands within 0–1'),
+]
 
 
 def _filename_key(name):
@@ -108,7 +115,7 @@ def _run_gltf_export(filepath):
         check_existing=False,
         export_format='GLB',
         use_active_scene=True,
-        use_selection=False,
+        use_selection=True,
         use_visible=False,
         use_renderable=False,
         use_active_collection=False,
@@ -127,7 +134,7 @@ def _run_gltf_export(filepath):
     )
 
 
-def _export_object(context, source, filepath):
+def _export_object(context, source, filepath, bake_options=None):
     """Export a disposable evaluated copy; never modify the source object."""
     window = context.window
     original_scene = window.scene
@@ -135,6 +142,8 @@ def _export_object(context, source, filepath):
     mesh = None
     export_object = None
     export_scene = None
+    transform_parent = None
+    bake_resources = BakeResources()
     try:
         depsgraph = context.evaluated_depsgraph_get()
         # Unrealized instances are separate geometry, not part of new_from_object.
@@ -162,19 +171,39 @@ def _export_object(context, source, filepath):
         for i, slot in enumerate(evaluated.material_slots):
             if i < len(mesh.materials):
                 mesh.materials[i] = slot.material
-        _center_mesh(mesh, world_matrix)
-
-        export_scene = bpy.data.scenes.new('__BatchGLB_Export__')
+        # A scene copy makes external coordinate objects available to Cycles.
+        # Its settings and view-layer selections are independent of the original.
+        export_scene = original_scene.copy() if bake_options else bpy.data.scenes.new('__BatchGLB_Export__')
+        export_scene.name = '__BatchGLB_Export__'
         export_scene.unit_settings.system = original_scene.unit_settings.system
         export_scene.unit_settings.scale_length = original_scene.unit_settings.scale_length
         export_scene.frame_set(original_scene.frame_current, subframe=original_scene.frame_subframe)
         export_object = bpy.data.objects.new(source.name + '_Export', mesh)
         export_scene.collection.objects.link(export_object)
-        # The mesh is centered and the temporary object has an identity transform.
+        # Baking uses the source transform; export centering happens afterward.
         window.scene = export_scene
         window.view_layer = export_scene.view_layers[0]
+        for obj in window.view_layer.objects:
+            obj.select_set(False)
         window.view_layer.objects.active = export_object
         export_object.select_set(True)
+        if bake_options:
+            export_object.color = source.color
+            export_object.pass_index = source.pass_index
+            # Parent inverse can represent shear, unlike Object.location/rotation/scale.
+            transform_parent = bpy.data.objects.new('__BatchGLB_Transform__', None)
+            export_scene.collection.objects.link(transform_parent)
+            export_object.parent = transform_parent
+            export_object.matrix_parent_inverse = world_matrix
+            if source.type == 'MESH':
+                mesh.use_auto_texspace = False
+                mesh.texspace_location = source.data.texspace_location
+                mesh.texspace_size = source.data.texspace_size
+            window.view_layer.update()
+            bake_materials(context, export_object, bake_options, bake_resources)
+            export_object.parent = None
+            export_object.matrix_world = Matrix.Identity(4)
+        _center_mesh(mesh, world_matrix)
         window.view_layer.update()
         result = _run_gltf_export(filepath)
         if 'FINISHED' not in result or not filepath.is_file() or filepath.stat().st_size < 20:
@@ -187,8 +216,11 @@ def _export_object(context, source, filepath):
             bpy.data.objects.remove(export_object, do_unlink=True)
         if mesh is not None:
             bpy.data.meshes.remove(mesh)
+        if transform_parent is not None:
+            bpy.data.objects.remove(transform_parent, do_unlink=True)
         if export_scene is not None:
             bpy.data.scenes.remove(export_scene)
+        bake_resources.cleanup()
         context.window_manager.progress_end()
 
 
@@ -219,6 +251,16 @@ class BATCHGLB_PG_settings(bpy.types.PropertyGroup):
         name='Overwrite Existing Files', default=False,
         description='Replace matching GLBs; when disabled, add _001, _002, etc. to avoid overwriting',
     )
+    bake_materials: BoolProperty(
+        name='Bake Procedural Materials', default=False,
+        description='Bake each material to image textures with Cycles and embed them in the GLB',
+    )
+    bake_resolution: EnumProperty(name='Texture Size', items=BAKE_RESOLUTIONS, default='1024')
+    bake_samples: IntProperty(
+        name='Bake Samples', default=16, min=1, max=256,
+        description='More samples improve baking quality but take longer',
+    )
+    bake_uv_mode: EnumProperty(name='Bake UVs', items=BAKE_UV_MODES, default='AUTO')
     last_result: StringProperty(name='Last Export', options={'SKIP_SAVE'})
 
 
@@ -236,6 +278,10 @@ class BATCHGLB_OT_export(bpy.types.Operator):
         name='Overwrite Existing Files', default=False,
         description='Otherwise use numbered filenames when a file already exists',
     )
+    bake_materials: BoolProperty(name='Bake Procedural Materials', default=False)
+    bake_resolution: EnumProperty(name='Texture Size', items=BAKE_RESOLUTIONS, default='1024')
+    bake_samples: IntProperty(name='Bake Samples', default=16, min=1, max=256)
+    bake_uv_mode: EnumProperty(name='Bake UVs', items=BAKE_UV_MODES, default='AUTO')
 
     @classmethod
     def poll(cls, context):
@@ -251,11 +297,14 @@ class BATCHGLB_OT_export(bpy.types.Operator):
         settings = context.scene.batch_glb_origin
         self.directory = settings.directory
         self.overwrite = settings.overwrite
+        for name in ('bake_materials', 'bake_resolution', 'bake_samples', 'bake_uv_mode'):
+            setattr(self, name, getattr(settings, name))
         context.window_manager.fileselect_add(self)
         return {'RUNNING_MODAL'}
 
     def draw(self, context):
         self.layout.prop(self, 'overwrite')
+        _draw_bake_settings(self.layout, self)
         self.layout.label(text='One centered GLB per object')
         self.layout.label(text='Static geometry at the current frame')
 
@@ -285,6 +334,12 @@ class BATCHGLB_OT_export(bpy.types.Operator):
 
         settings.directory = str(folder) + os.sep
         settings.overwrite = self.overwrite
+        for name in ('bake_materials', 'bake_resolution', 'bake_samples', 'bake_uv_mode'):
+            setattr(settings, name, getattr(self, name))
+        bake_options = (
+            BakeOptions(int(self.bake_resolution), self.bake_samples, self.bake_uv_mode)
+            if self.bake_materials else None
+        )
         succeeded = 0
         failed = 0
         try:
@@ -292,7 +347,7 @@ class BATCHGLB_OT_export(bpy.types.Operator):
                 for obj, destination in paths:
                     staged = Path(staging) / destination.name
                     try:
-                        _export_object(context, obj, staged)
+                        _export_object(context, obj, staged, bake_options=bake_options)
                         _publish_file(staged, destination, self.overwrite)
                         succeeded += 1
                     except Exception as exc:
@@ -328,12 +383,15 @@ class BATCHGLB_PT_panel(bpy.types.Panel):
         layout.label(text=f'{count} object(s) ready', icon='OUTLINER_OB_MESH')
         layout.prop(settings, 'directory', text='Folder')
         layout.prop(settings, 'overwrite')
+        _draw_bake_settings(layout, settings)
         row = layout.row()
         row.scale_y = 1.5
         row.operator_context = 'EXEC_DEFAULT'
         operator = row.operator(BATCHGLB_OT_export.bl_idname, icon='EXPORT')
         operator.directory = settings.directory
         operator.overwrite = settings.overwrite
+        for name in ('bake_materials', 'bake_resolution', 'bake_samples', 'bake_uv_mode'):
+            setattr(operator, name, getattr(settings, name))
         if context.mode != 'OBJECT':
             layout.label(text='Switch to Object Mode', icon='INFO')
         layout.label(text='Geometry center at world origin')
@@ -341,6 +399,16 @@ class BATCHGLB_PT_panel(bpy.types.Panel):
         if settings.last_result:
             layout.separator()
             layout.label(text=settings.last_result, icon='INFO')
+
+
+def _draw_bake_settings(layout, settings):
+    layout.prop(settings, 'bake_materials')
+    if settings.bake_materials:
+        column = layout.column(align=True)
+        column.prop(settings, 'bake_resolution')
+        column.prop(settings, 'bake_samples')
+        column.prop(settings, 'bake_uv_mode')
+        column.label(text='Baking may take several minutes', icon='TIME')
 
 
 def _export_menu(self, context):

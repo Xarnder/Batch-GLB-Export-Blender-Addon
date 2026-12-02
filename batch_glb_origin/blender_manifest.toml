@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "batch_glb_origin"
-version = "1.0.0"
+version = "1.1.0"
 name = "Batch GLB at Origin"
 tagline = "Export selected objects as individual centered GLB files"
 maintainer = "Xander"

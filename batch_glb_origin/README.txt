@@ -1,9 +1,9 @@
-Batch GLB at Origin — 1.0.0
+Batch GLB at Origin — 1.1.0
 ===========================
 
 Install (Blender 4.2 or newer)
 ----------------------------
-1. Keep batch_glb_origin-1.0.0.zip zipped.
+1. Keep batch_glb_origin-1.1.0.zip zipped.
 2. Open Edit > Preferences > Add-ons.
 3. Use the top-right drop-down > Install from Disk.
 4. Choose the ZIP and install. Enable "Batch GLB at Origin" if needed.
@@ -13,7 +13,8 @@ Use
 1. In Object Mode, select the objects you want to export.
 2. In the 3D Viewport, press N and open the "Batch GLB" tab.
 3. Choose a Folder using the folder icon.
-4. Click "Export Selected GLBs".
+4. For procedural materials, enable "Bake Procedural Materials".
+5. Click "Export Selected GLBs".
 
 Alternatively, use File > Export > Batch GLB at Origin (.glb), then choose
 a directory in the file browser. F3 > Export Selected GLBs works too.
@@ -50,8 +51,40 @@ Invalid filename characters become underscores; naming collisions within a
 batch always receive distinct names. Missing destination folders are created.
 
 Materials, UVs, normals, and supported image textures are handled by Blender's
-built-in glTF exporter. Textures are embedded in the GLB. Standard glTF material
-limitations apply: arbitrary procedural shaders are not automatically baked.
+built-in glTF exporter. Textures are embedded in the GLB.
+
+Bake procedural materials
+-------------------------
+Enable "Bake Procedural Materials" to bake each material for each object into
+image textures before export. The source materials and node groups stay intact.
+
+Texture Size: 256, 512, 1024 (default), 2048, or 4096 pixels per map/material.
+Bake Samples: 16 by default; increase for quality at the cost of baking time.
+Bake UVs: Automatic UVs creates a separate unwrap on the temporary mesh while
+preserving source UVs used by existing textures. Existing UVs uses the render
+UV map, which must have non-overlapping islands within the 0–1 UV square.
+
+Baked channels include base color, roughness, metallic, alpha, emission, and
+tangent-space normals/bump. Linked transmission, coat, specular, and anisotropy
+inputs are also baked for glTF extensions. Constants remain material values.
+Alpha is packed into base color. Bright emission uses emissive strength.
+
+Baking runs in Cycles on the CPU, at the original position/transform before
+centering. The original render settings, materials, images, and UVs remain
+unchanged. Bake settings are saved with the blend file. Start at 1024 pixels;
+large batches or high resolutions can take several minutes.
+
+Supported surfaces resolve to one Principled BSDF, including inside nested
+node groups. Procedural textures, ramps, mapping, and math/mix color nodes
+feeding supported Principled inputs are supported. Mix Shader/Add Shader
+closures, other surface shaders, linked displacement, or unsupported linked
+Principled inputs are reported as errors for that object. Apply displacement
+to geometry or use a Bump node instead.
+
+View-dependent or lighting-dependent effects, object-random values, and
+undeformed Generated coordinates on deformed meshes may differ on the evaluated
+copy. glTF shader limitations still apply; verify these materials after export.
+With baking off, the normal Blender glTF material export behavior is retained.
 
 Scope
 -----
@@ -81,5 +114,7 @@ Export API:
 https://docs.blender.org/api/5.2/bpy.ops.export_scene.html
 Evaluated geometry:
 https://docs.blender.org/api/4.5/bpy.types.BlendDataMeshes.html
+Texture baking:
+https://docs.blender.org/api/5.0/bpy.ops.object.html#bpy.ops.object.bake
 
 License: GNU GPL version 3 or later. See LICENSE.txt.
