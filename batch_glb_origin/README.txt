@@ -1,9 +1,9 @@
-Batch GLB at Origin — 1.1.0
+Batch GLB at Origin — 1.2.0
 ===========================
 
 Install (Blender 4.2 or newer)
 ----------------------------
-1. Keep batch_glb_origin-1.1.0.zip zipped.
+1. Keep batch_glb_origin-1.2.0.zip zipped.
 2. Open Edit > Preferences > Add-ons.
 3. Use the top-right drop-down > Install from Disk.
 4. Choose the ZIP and install. Enable "Batch GLB at Origin" if needed.
@@ -13,8 +13,9 @@ Use
 1. In Object Mode, select the objects you want to export.
 2. In the 3D Viewport, press N and open the "Batch GLB" tab.
 3. Choose a Folder using the folder icon.
-4. For procedural materials, enable "Bake Procedural Materials".
-5. Click "Export Selected GLBs".
+4. Choose Object Pivot: Blender Origin, Placement: Original Scene.
+5. For procedural materials, enable "Bake Procedural Materials".
+6. Click "Export Selected GLBs".
 
 Alternatively, use File > Export > Batch GLB at Origin (.glb), then choose
 a directory in the file browser. F3 > Export Selected GLBs works too.
@@ -28,15 +29,27 @@ are separate objects and must be selected if you want their own files.
 
 For each object, the add-on evaluates its geometry at the current frame,
 including viewport-enabled modifiers and the current pose/shape-key mix.
-It places the center of the evaluated geometry's LOCAL bounding box at the
-world origin. This is equivalent to Origin to Geometry with Bounds centering,
-followed by moving that new origin to world (0, 0, 0).
+Object Pivot defaults to Blender Origin, keeping the existing pivot. Geometry
+Center instead uses the evaluated local bounding-box center.
 
-Its visible world rotation and size are preserved in the exported geometry;
-rotation, scale, and any parent shear are baked into the export copy. The
-exported object has an identity transform, with its origin at world zero.
+Placement defaults to Original Scene, using the original pivot position as the
+GLB node translation. World Origin exports at zero, with the original position
+saved in extras.batch_glb metadata. Geometry Center + World Origin gives the
+centered behavior from versions 1.0 and 1.1.
 
-The centering happens on a disposable mesh in a temporary scene. Your actual
+World rotation, scale, and parent shear are baked into geometry; the export
+node has identity rotation and unit scale. The pivot point is preserved, but
+its local axes align with the exported world axes. Do not apply the original
+Blender world matrix again.
+
+The 3d Apartment Tour viewer restores metadata positions automatically.
+Three.js exposes extras as object.userData.batch_glb. scenePosition is already
+Y-up: Blender (x, y, z) becomes (x, z, -y). Assign the saved position to the
+marked asset root, not the outer gltf.scene group; do not add it twice.
+Old centered exports have no placement data and need to be re-exported.
+See the repository README and examples/threejs-placement.mjs for integration.
+
+All changes happen on a disposable mesh in a temporary scene. Your actual
 objects, mesh data, origins, transforms, parents, modifiers, selection, active
 object, current frame, and 3D cursor stay as they were. Temporary data is
 removed even if an export fails. A failed object does not stop the other
@@ -75,7 +88,7 @@ unchanged. Bake settings are saved with the blend file. Start at 1024 pixels;
 large batches or high resolutions can take several minutes.
 
 Supported surfaces resolve to one Principled BSDF, including inside nested
-node groups. Procedural textures, ramps, mapping, and math/mix color nodes
+node groups. Noise Texture and other procedural textures, ramps, mapping, and math/mix color nodes
 feeding supported Principled inputs are supported. Mix Shader/Add Shader
 closures, other surface shaders, linked displacement, or unsupported linked
 Principled inputs are reported as errors for that object. Apply displacement

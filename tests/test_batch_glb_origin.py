@@ -117,6 +117,8 @@ class BatchGLBTests(unittest.TestCase):
         bpy.context.view_layer.update()
 
     def export(self, **kwargs):
+        kwargs.setdefault('origin_mode', 'GEOMETRY')
+        kwargs.setdefault('placement_mode', 'ORIGIN')
         return bpy.ops.export_scene.batch_glb_origin(directory=str(self.folder), **kwargs)
 
     def check_asset(self, path, expected):

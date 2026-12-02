@@ -1,8 +1,8 @@
 schema_version = "1.0.0"
 id = "batch_glb_origin"
-version = "1.1.0"
+version = "1.2.0"
 name = "Batch GLB at Origin"
-tagline = "Export selected objects as individual centered GLB files"
+tagline = "Export individual GLBs with object pivots and scene placement"
 maintainer = "Xander"
 type = "add-on"
 tags = ["Import-Export"]

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Export selected objects as individual, centered, static GLB assets."""
+"""Export selected objects as separate static GLBs with pivots and placement."""
 
 from array import array
 from pathlib import Path
@@ -15,9 +15,18 @@ from bpy.props import BoolProperty, EnumProperty, IntProperty, PointerProperty, 
 from mathutils import Matrix, Vector
 
 from .baking import BakeOptions, BakeResources, bake_materials
+from .placement import placement_data, write_placement
 
 
 SUPPORTED_TYPES = {'MESH', 'CURVE', 'SURFACE', 'FONT'}
+ORIGIN_MODES = [
+    ('OBJECT', 'Blender Origin', "Keep each object's existing Blender origin as its local pivot"),
+    ('GEOMETRY', 'Geometry Center', "Use the center of each object's local bounding box as its pivot"),
+]
+PLACEMENT_MODES = [
+    ('SCENE', 'Original Scene', 'Keep the original scene layout in standard GLB node positions'),
+    ('ORIGIN', 'World Origin', 'Export at zero; include metadata so your viewer can restore the layout'),
+]
 BAKE_RESOLUTIONS = [(str(size), f'{size} × {size}', '') for size in (256, 512, 1024, 2048, 4096)]
 BAKE_UV_MODES = [
     ('AUTO', 'Automatic UVs', 'Create a separate non-overlapping UV map on the export copy'),
@@ -64,14 +73,15 @@ def _bounds_center(mesh):
     return Vector(center)
 
 
-def _center_mesh(mesh, world_matrix):
-    """Bake world rotation/scale, with the local geometry center at world zero.
+def _center_mesh(mesh, world_matrix, origin_mode='GEOMETRY'):
+    """Bake world rotation/scale around the chosen local pivot.
 
     Baking the linear matrix also preserves shear from transformed parents.
-    The original translation is deliberately discarded.
+    Return the pivot's world position separately for node placement and metadata.
     """
     linear = world_matrix.to_3x3()
-    center = _bounds_center(mesh)
+    center = _bounds_center(mesh) if origin_mode == 'GEOMETRY' else Vector()
+    pivot_world = world_matrix @ center
     custom_normals = None
     if mesh.has_custom_normals:
         normal_matrix = linear.inverted_safe().transposed()
@@ -94,6 +104,7 @@ def _center_mesh(mesh, world_matrix):
                 normals[i] = custom_normals[polygon.index][mesh.loops[i].vertex_index]
         mesh.normals_split_custom_set(normals)
     mesh.update()
+    return pivot_world
 
 
 def _ensure_exporter():
@@ -134,7 +145,7 @@ def _run_gltf_export(filepath):
     )
 
 
-def _export_object(context, source, filepath, bake_options=None):
+def _export_object(context, source, filepath, bake_options=None, origin_mode='OBJECT', placement_mode='SCENE'):
     """Export a disposable evaluated copy; never modify the source object."""
     window = context.window
     original_scene = window.scene
@@ -203,11 +214,14 @@ def _export_object(context, source, filepath, bake_options=None):
             bake_materials(context, export_object, bake_options, bake_resources)
             export_object.parent = None
             export_object.matrix_world = Matrix.Identity(4)
-        _center_mesh(mesh, world_matrix)
+        pivot_world = _center_mesh(mesh, world_matrix, origin_mode)
+        if placement_mode == 'SCENE':
+            export_object.location = pivot_world
         window.view_layer.update()
         result = _run_gltf_export(filepath)
         if 'FINISHED' not in result or not filepath.is_file() or filepath.stat().st_size < 20:
             raise RuntimeError('The glTF exporter did not create a GLB file')
+        write_placement(filepath, placement_data(source.name, pivot_world, origin_mode, placement_mode))
     finally:
         # The built-in exporter may change window.scene, including before errors.
         window.scene = original_scene
@@ -243,6 +257,8 @@ def _publish_file(staged, destination, overwrite):
 
 
 class BATCHGLB_PG_settings(bpy.types.PropertyGroup):
+    origin_mode: EnumProperty(name='Object Pivot', items=ORIGIN_MODES, default='OBJECT')
+    placement_mode: EnumProperty(name='Placement', items=PLACEMENT_MODES, default='SCENE')
     directory: StringProperty(
         name='Export Folder', subtype='DIR_PATH',
         description='Folder for the individual GLB files; saved with this blend file',
@@ -268,11 +284,13 @@ class BATCHGLB_OT_export(bpy.types.Operator):
     bl_idname = 'export_scene.batch_glb_origin'
     bl_label = 'Export Selected GLBs'
     bl_description = (
-        'Export one centered GLB per selected object, including visible modifiers. '
+        'Export one GLB per selected object with individual pivots and saved scene placement. '
         'Original objects and origins stay unchanged'
     )
 
     directory: StringProperty(name='Export Folder', subtype='DIR_PATH')
+    origin_mode: EnumProperty(name='Object Pivot', items=ORIGIN_MODES, default='OBJECT')
+    placement_mode: EnumProperty(name='Placement', items=PLACEMENT_MODES, default='SCENE')
     filter_folder: BoolProperty(default=True, options={'HIDDEN'})
     overwrite: BoolProperty(
         name='Overwrite Existing Files', default=False,
@@ -297,6 +315,8 @@ class BATCHGLB_OT_export(bpy.types.Operator):
         settings = context.scene.batch_glb_origin
         self.directory = settings.directory
         self.overwrite = settings.overwrite
+        self.origin_mode = settings.origin_mode
+        self.placement_mode = settings.placement_mode
         for name in ('bake_materials', 'bake_resolution', 'bake_samples', 'bake_uv_mode'):
             setattr(self, name, getattr(settings, name))
         context.window_manager.fileselect_add(self)
@@ -304,8 +324,10 @@ class BATCHGLB_OT_export(bpy.types.Operator):
 
     def draw(self, context):
         self.layout.prop(self, 'overwrite')
+        self.layout.prop(self, 'origin_mode')
+        self.layout.prop(self, 'placement_mode')
         _draw_bake_settings(self.layout, self)
-        self.layout.label(text='One centered GLB per object')
+        self.layout.label(text='One GLB per object with its own pivot')
         self.layout.label(text='Static geometry at the current frame')
 
     def execute(self, context):
@@ -334,6 +356,8 @@ class BATCHGLB_OT_export(bpy.types.Operator):
 
         settings.directory = str(folder) + os.sep
         settings.overwrite = self.overwrite
+        settings.origin_mode = self.origin_mode
+        settings.placement_mode = self.placement_mode
         for name in ('bake_materials', 'bake_resolution', 'bake_samples', 'bake_uv_mode'):
             setattr(settings, name, getattr(self, name))
         bake_options = (
@@ -347,7 +371,8 @@ class BATCHGLB_OT_export(bpy.types.Operator):
                 for obj, destination in paths:
                     staged = Path(staging) / destination.name
                     try:
-                        _export_object(context, obj, staged, bake_options=bake_options)
+                        _export_object(context, obj, staged, bake_options=bake_options,
+                                       origin_mode=self.origin_mode, placement_mode=self.placement_mode)
                         _publish_file(staged, destination, self.overwrite)
                         succeeded += 1
                     except Exception as exc:
@@ -383,6 +408,8 @@ class BATCHGLB_PT_panel(bpy.types.Panel):
         layout.label(text=f'{count} object(s) ready', icon='OUTLINER_OB_MESH')
         layout.prop(settings, 'directory', text='Folder')
         layout.prop(settings, 'overwrite')
+        layout.prop(settings, 'origin_mode')
+        layout.prop(settings, 'placement_mode')
         _draw_bake_settings(layout, settings)
         row = layout.row()
         row.scale_y = 1.5
@@ -390,11 +417,13 @@ class BATCHGLB_PT_panel(bpy.types.Panel):
         operator = row.operator(BATCHGLB_OT_export.bl_idname, icon='EXPORT')
         operator.directory = settings.directory
         operator.overwrite = settings.overwrite
+        operator.origin_mode = settings.origin_mode
+        operator.placement_mode = settings.placement_mode
         for name in ('bake_materials', 'bake_resolution', 'bake_samples', 'bake_uv_mode'):
             setattr(operator, name, getattr(settings, name))
         if context.mode != 'OBJECT':
             layout.label(text='Switch to Object Mode', icon='INFO')
-        layout.label(text='Geometry center at world origin')
+        layout.label(text='Individual pivots and saved placement')
         layout.label(text='Static meshes at current frame')
         if settings.last_result:
             layout.separator()

@@ -1,14 +1,14 @@
 # Batch-GLB-Export-Blender-Addon
 
-Export selected Blender objects as separate GLB files, each centered at the world origin, while keeping your scene intact.
+Export selected Blender objects as separate GLBs with their own pivots, original scene positions, and optional baked procedural textures.
 
-**Batch GLB at Origin** evaluates each object's geometry, moves its bounding-box center to `(0, 0, 0)` on a temporary copy, and exports that copy. Your original objects, origins, positions, and selection stay unchanged.
+**Batch GLB at Origin** exports temporary evaluated copies. Version 1.2 defaults to preserving each existing Blender origin and placing the GLB in its original scene position. Centered exports are still available. Your original objects, materials, origins, and selection stay unchanged.
 
 **Requires Blender 4.2 or newer. Tested in Blender 5.2.3 LTS on macOS.**
 
 ## Install
 
-1. **[Download batch_glb_origin-1.1.0.zip](https://github.com/Xarnder/Batch-GLB-Export-Blender-Addon/raw/refs/heads/main/batch_glb_origin-1.1.0.zip)** and keep it zipped.
+1. **[Download batch_glb_origin-1.2.0.zip](https://github.com/Xarnder/Batch-GLB-Export-Blender-Addon/raw/refs/heads/main/batch_glb_origin-1.2.0.zip)** and keep it zipped.
 2. In Blender, open **Edit → Preferences → Add-ons**.
 3. Open the drop-down menu in the top right and choose **Install from Disk**.
 4. Select the ZIP and install it. Enable **Batch GLB at Origin** if needed.
@@ -20,8 +20,9 @@ Use the add-on ZIP linked above for installation; GitHub's **Code → Download Z
 1. Switch to **Object Mode** and select the objects you want to export.
 2. In the 3D Viewport, press **N** and open the **Batch GLB** tab.
 3. Choose an export **Folder** using the folder icon.
-4. For procedural materials, enable **Bake Procedural Materials** and choose a texture size.
-5. Click **Export Selected GLBs**.
+4. Keep **Object Pivot: Blender Origin** and **Placement: Original Scene** to preserve your layout.
+5. For procedural materials, enable **Bake Procedural Materials** and choose a texture size.
+6. Click **Export Selected GLBs**.
 
 You can also use **File → Export → Batch GLB at Origin (.glb)** or search for **Export Selected GLBs** with **F3** to choose a folder and export.
 
@@ -39,27 +40,76 @@ Each file contains only that selected object's geometry. Select children separat
 ## Features
 
 - One GLB per selected mesh, curve, surface, or text object.
-- Geometry centered at the world origin for each export.
+- Preserve existing Blender pivots, or use each local geometry bounding-box center.
+- Keep the original scene placement, or export at zero with embedded placement metadata.
 - Visible world orientation and size preserved, including parent transforms.
 - Viewport-enabled modifiers and the current pose or shape-key mix baked into static geometry.
 - Materials, UVs, normals, and supported image textures exported through Blender's built-in glTF exporter, with textures embedded in the GLB.
 - Optional Cycles baking of procedural materials, with automatic UVs and a texture size per material.
-- Folder selection, overwrite options, and bake settings stored with the blend file when saved.
+- Folder selection, pivot, placement, overwrite options, and bake settings stored with the blend file when saved.
 - Temporary data cleaned up after an export, including when it fails; other objects in the batch continue exporting.
 
-## How centering works
+## Pivots and scene placement
+
+A GLB can store geometry relative to an object's pivot **and** a node position that places that object in the scene. Those are separate things. Load the separate files together and their node positions reconstruct the layout.
+
+| Setting | Default | Alternative |
+| --- | --- | --- |
+| Object Pivot | **Blender Origin** keeps the existing object origin. | **Geometry Center** uses the evaluated mesh's local bounding-box center. |
+| Placement | **Original Scene** stores the original pivot position as a standard GLB node translation. | **World Origin** sets the node translation to zero; the saved position remains in metadata. |
+
+Use **Blender Origin + Original Scene** for the apartment viewer. For the original fully centered behavior, choose **Geometry Center + World Origin**.
 
 For each selected object, the add-on:
 
 1. Creates a temporary mesh from its evaluated geometry at the current frame.
-2. Finds the center of that geometry's **local bounding box**.
-3. If material baking is enabled, bakes textures on the copy at the object's original position and transform.
-4. Moves the geometry center to world `(0, 0, 0)` and bakes the object's world rotation, scale, and any parent shear into the copy.
-5. Exports the copy from a temporary scene and removes the temporary data.
+2. If enabled, bakes materials at the source position and transform, before changing geometry coordinates.
+3. Expresses the geometry relative to the chosen pivot, baking world rotation, scale, and parent shear into the vertices.
+4. Places the export node at the original pivot position or zero, according to Placement.
+5. Exports the GLB, embeds its original placement, and removes temporary data.
 
-The exported object has an identity transform and an origin at world zero. The source object's mesh, origin, transforms, parents, modifiers, and constraints remain intact. The original active object, selection, frame, view layer, and 3D cursor are preserved.
+The exported pivot point is preserved; the exported rotation is identity and scale is one because orientation and size are already in the geometry. Local axis orientation is therefore aligned with the exported world axes. Do not apply the original Blender world matrix again.
 
-The center is measured before world rotation and scale. For an asymmetric rotated object, this can differ from the center of its world-axis-aligned bounding box.
+Source objects, mesh data, origins, transforms, parents, modifiers, constraints, selection, frame, view layer, and 3D cursor remain intact. Geometry Center is measured before world rotation and scale, so it can differ from a world-axis-aligned bounding-box center.
+
+### Three.js integration
+
+The **3d Apartment Tour** page loads multiple GLBs, restores saved placement, and supports orbit/walk navigation, selecting, hiding, focusing, moving, rotating, and restoring individual assets. Its default apartment is an original 18-object demo.
+
+The exported asset root has `extras.batch_glb`, which Three.js exposes as `object.userData.batch_glb`:
+
+```json
+{
+  "schemaVersion": 1,
+  "objectName": "Chair",
+  "pivotMode": "OBJECT",
+  "placement": "SCENE",
+  "coordinateSystem": "glTF_Y_UP",
+  "scenePosition": [2, 3, -4],
+  "rotationScaleBaked": true
+}
+```
+
+`scenePosition` is the chosen pivot in glTF/Three.js Y-up coordinates: Blender `(x, y, z)` becomes `(x, z, -y)`. It uses the same units as the exported vertices. No second axis conversion or transform is needed. Unrelated Blender custom properties are not included.
+
+Use [examples/threejs-placement.mjs](examples/threejs-placement.mjs) with your own loader:
+
+```js
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { prepareAssetRoot } from './threejs-placement.mjs';
+
+const loader = new GLTFLoader();
+const gltf = await loader.loadAsync('Chair.glb');
+const { root } = prepareAssetRoot(gltf);
+scene.add(root); // The destination group should have an identity transform.
+// Attach selection or transform controls to root, not gltf.scene.
+```
+
+The helper finds the marked asset root (which can contain several material meshes) and **assigns** the saved position. This handles Original Scene and World Origin files without doubling the offset. It never recenters or rescales geometry. Plain GLBs keep their existing transforms.
+
+Version 1.0/1.1 centered files do not contain the original positions. Re-export those files from Blender with 1.2 to reconstruct their layout. Refreshing the web viewer clears locally imported files; it does not upload them.
+
+See the [glTF node transform specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#transformations) and [Three.js GLTFLoader](https://threejs.org/docs/pages/GLTFLoader.html).
 
 ## Bake procedural materials
 
@@ -80,7 +130,7 @@ Baking uses **Cycles on the CPU** in a temporary scene. Your render engine, bake
 
 ### Supported material layouts
 
-The active material surface must resolve to a **Principled BSDF**, including one inside nested shader node groups. Procedural textures, color ramps, math/mix nodes, and mappings feeding its supported inputs are baked. A shader group's procedural inputs and outputs are supported.
+The active material surface must resolve to a **Principled BSDF**, including one inside nested shader node groups. **Noise Texture**, other procedural textures, color ramps, math/mix nodes, and mappings feeding its supported inputs are baked. A shader group's procedural inputs and outputs are supported.
 
 Mix Shader/Add Shader closures, non-Principled surface shaders, linked displacement outputs, and linked Principled inputs without a supported export mapping produce a clear error for that object. Connect a supported Principled surface, or apply displacement to geometry/use a Bump node before baking. This distinction concerns shader closures; mixing colors or procedural textures that feed Principled inputs is supported.
 
@@ -108,6 +158,8 @@ The add-on uses Blender's bundled glTF 2.0 exporter and requires no additional P
 
 | Issue | What to check |
 | --- | --- |
+| Imported models overlap at zero | Re-export old centered files with 1.2. Choose Original Scene, or use the metadata helper for World Origin files. |
+| Rotation uses the scene origin | Select the marked asset root, not the outer `gltf.scene` wrapper. |
 | Export button is disabled | Use Object Mode and select at least one supported object. |
 | No Batch GLB tab | Enable the add-on in Preferences, then press N in the 3D Viewport. |
 | “Choose an export folder first” | Set the Folder field before clicking the export button. |
@@ -124,16 +176,21 @@ The add-on uses Blender's bundled glTF 2.0 exporter and requires no additional P
 ```text
 .
 ├── README.md
-├── batch_glb_origin-1.1.0.zip       # Latest installable extension
+├── batch_glb_origin-1.2.0.zip       # Latest installable extension
 ├── batch_glb_origin/
 │   ├── __init__.py                 # Add-on implementation
 │   ├── baking.py                   # Material baking and texture conversion
+│   ├── placement.py                # Embedded GLB placement metadata
 │   ├── blender_manifest.toml      # Extension metadata
 │   ├── README.txt                 # Instructions bundled in the ZIP
 │   └── LICENSE.txt
+├── examples/
+│   ├── threejs-placement.mjs       # Three.js asset-root helper
+│   └── create_apartment_demo.py    # Original demo asset generator
 └── tests/
     ├── test_batch_glb_origin.py    # Export integration tests
-    └── test_material_baking.py     # Cycles baking and embedded texture tests
+    ├── test_material_baking.py     # Cycles baking and embedded texture tests
+    └── test_scene_placement.py     # Pivots, layout, metadata, failure recovery
 ```
 
 Run these commands from the repository root, with `blender` available on your PATH. Alternatively, replace `blender` with the path to your Blender executable; a typical macOS installation uses `/Applications/Blender.app/Contents/MacOS/Blender`.
@@ -149,7 +206,7 @@ Validate the package:
 
 ```sh
 blender --background --factory-startup --command extension validate \
-  batch_glb_origin-1.1.0.zip
+  batch_glb_origin-1.2.0.zip
 ```
 
 Run the integration tests:
@@ -160,9 +217,12 @@ blender --background --factory-startup --python-exit-code 1 \
 
 blender --background --factory-startup --python-exit-code 1 \
   --python tests/test_material_baking.py
+
+blender --background --factory-startup --python-exit-code 1 \
+  --python tests/test_scene_placement.py
 ```
 
-The export tests cover geometry and centering, scene preservation, parents and constraints, linked mesh data, modifiers, curves, shape keys, mirrored geometry and normals, materials and embedded textures, filename collisions, overwrite protection, failure recovery, and unrealized instances. The material tests run real Cycles bakes, decode PNGs embedded in the GLB, and check PBR channels, emission brightness, nested groups, UV and coordinate preservation, and cleanup after failures. They run in fresh Blender processes and use temporary output folders.
+The export tests cover geometry and centering, scene preservation, parents and constraints, linked mesh data, modifiers, curves, shape keys, mirrored geometry and normals, materials and embedded textures, filename collisions, overwrite protection, failure recovery, and unrealized instances. The material tests run real Cycles bakes, decode PNGs embedded in the GLB, and check PBR channels, emission brightness, nested groups, UV and coordinate preservation, and cleanup after failures. The placement tests check both pivots and placement modes, parent shear, mirroring, display units, defaults, scene preservation, and safe failure handling. All 18 tests run in fresh Blender processes and use temporary output folders. Set `BATCH_GLB_FIXTURE_DIR` when running the placement tests to retain fixtures for the viewer’s real GLTFLoader tests.
 
 The baking workflow uses Blender's [Cycles baking API](https://docs.blender.org/api/5.0/bpy.ops.object.html#bpy.ops.object.bake).
 
