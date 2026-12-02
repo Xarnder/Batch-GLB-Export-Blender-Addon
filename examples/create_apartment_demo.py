@@ -238,8 +238,8 @@ def make_scene():
         box((x + 0.24, 2.53, 1.7), (0.12, 0.025, 0.018), M['brass'], 0.005)
     asset('UpperCabinets', 'Kitchen wall cabinets', (-2.41, 2.77, 1.625))
 
-    # 6. Turn the sofa toward the left wall, around its floor-contact pivot.
-    sx, sy = -2.1, 0.22
+    # 6. Keep the sofa facing the TV, farther toward the plant and away from the kitchen.
+    sx, sy = -2.1, -0.95
     legs(sx, sy, 1.09, 0.32, 0.22, M['oak_dark'], 0.085)
     box((sx, sy, 0.31), (2.52, 0.96, 0.24), M['slate'], 0.1)
     box((sx, sy + 0.38, 0.68), (2.52, 0.24, 0.77), M['slate'], 0.1)
@@ -254,26 +254,25 @@ def make_scene():
     sofa = asset('Sofa', 'Slate blue sofa', (sx, sy, 0))
     sofa.rotation_euler.z = -math.pi / 2
 
-    # 7–9. A woven-look rug, low coffee table, and removable books and vase.
-    box((-2.1, -1.35, 0.012), (3.1, 2.14, 0.024), M['rug_border'], 0.03)
-    box((-2.1, -1.35, 0.027), (2.93, 1.97, 0.012), M['rug'], 0.02)
-    asset('Rug', 'Oatmeal rug', (-2.1, -1.35, 0))
+    # 7–9. A rug aligned with the seating, a rectangular TV table, and loose decor.
+    box((-2.6, sy, 0.012), (2.5, 3.1, 0.024), M['rug_border'], 0.03)
+    box((-2.6, sy, 0.027), (2.33, 2.93, 0.012), M['rug'], 0.02)
+    asset('Rug', 'Oatmeal rug', (-2.6, sy, 0))
 
-    tx, ty = -2.1, -1.33
-    for angle in (0, 2.0944, 4.1888):
-        x, y = tx + math.cos(angle) * 0.43, ty + math.sin(angle) * 0.34
-        rod((x, y, 0.04), (x * 0.2 + tx * 0.8, y * 0.2 + ty * 0.8, 0.4), 0.032, M['dark'])
-    top = cylinder((tx, ty, 0.43), 0.65, 0.065, M['oak_light'], 40)
-    top.scale.y = 0.81
-    asset('CoffeeTable', 'Oak coffee table', (tx, ty, 0))
+    # Replace the round coffee table with a shallow rectangle directly below the TV.
+    tx, ty = -3.64, sy
+    legs(tx, ty, 0.17, 0.77, 0.44, M['oak_dark'], 0.045)
+    box((tx, ty, 0.18), (0.42, 1.64, 0.035), M['oak'], 0.008)
+    box((tx, ty, 0.47), (0.5, 1.8, 0.07), M['oak_light'], 0.018)
+    asset('CoffeeTable', 'Rectangular oak TV table', (tx, ty, 0))
 
-    box((tx - 0.18, ty - 0.04, 0.483), (0.31, 0.24, 0.035), M['book_blue'], 0.004, -0.12)
-    box((tx - 0.18, ty - 0.04, 0.505), (0.28, 0.22, 0.018), M['paper'], 0.003, -0.12)
-    box((tx - 0.16, ty - 0.03, 0.526), (0.29, 0.21, 0.025), M['book_red'], 0.004, 0.08)
-    cylinder((tx + 0.24, ty + 0.07, 0.54), 0.075, 0.15, M['terracotta'], radius_top=0.05)
-    rod((tx + 0.24, ty + 0.07, 0.61), (tx + 0.27, ty + 0.08, 0.84), 0.005, M['oak_dark'])
-    ellipsoid((tx + 0.27, ty + 0.08, 0.79), (0.065, 0.023, 0.015), M['leaf_light'], (0, -0.4, 0.3))
-    asset('CoffeeTableBooks', 'Books and small vase', (tx, ty, 0.463))
+    box((tx, ty - 0.48, 0.5225), (0.31, 0.24, 0.035), M['book_blue'], 0.004, -0.12)
+    box((tx, ty - 0.48, 0.549), (0.28, 0.22, 0.018), M['paper'], 0.003, -0.12)
+    box((tx + 0.02, ty - 0.47, 0.5705), (0.29, 0.21, 0.025), M['book_red'], 0.004, 0.08)
+    cylinder((tx + 0.02, ty + 0.53, 0.58), 0.075, 0.15, M['terracotta'], radius_top=0.05)
+    rod((tx + 0.02, ty + 0.53, 0.655), (tx + 0.05, ty + 0.54, 0.79), 0.005, M['oak_dark'])
+    ellipsoid((tx + 0.05, ty + 0.54, 0.755), (0.065, 0.023, 0.015), M['leaf_light'], (0, -0.4, 0.3))
+    asset('CoffeeTableBooks', 'Books and small vase', (tx, ty, 0.505))
 
     # 10. Bed slats, linen mattress and two separate pillows, joined as one asset.
     bx, by = 2.1, 1.67
@@ -330,14 +329,14 @@ def make_scene():
     asset('CounterPlant', 'Kitchen herb plant', (-0.61, 2.52, 0.93))
 
     # 17. A brass floor lamp beside the sofa.
-    lx, ly = -3.55, 1.65
+    lx, ly = -3.55, sy + 1.43
     cylinder((lx, ly, 0.035), 0.22, 0.07, M['dark'])
     cylinder((lx, ly, 0.85), 0.018, 1.65, M['brass'])
     cylinder((lx, ly, 1.64), 0.29, 0.33, M['cream'], 32, radius_top=0.18)
     asset('FloorLamp', 'Linen floor lamp', (lx, ly, 0))
 
     # 18. Original geometric artwork on the left wall, no external image assets.
-    art_y = -1.5
+    art_y = 1.4
     box((-3.925, art_y, 1.78), (0.045, 1.13, 0.82), M['oak_dark'], 0.005)
     box((-3.895, art_y, 1.78), (0.025, 1.02, 0.71), M['cream'], 0.002)
     art_disk = cylinder((-3.875, art_y - 0.15, 1.85), 0.22, 0.012, M['art'], 32)
